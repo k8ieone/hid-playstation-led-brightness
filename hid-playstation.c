@@ -1241,6 +1241,8 @@ static enum led_brightness dualsense_player_led_get_brightness(struct led_classd
 	struct hid_device *hdev = to_hid_device(led->dev->parent);
 	struct dualsense *ds = hid_get_drvdata(hdev);
 
+	guard(spinlock_irqsave)(&ds->base.lock);
+
 	if (!(ds->player_leds_state & BIT(led - ds->player_leds)))
 		return LED_OFF;
 
