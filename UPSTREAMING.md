@@ -144,6 +144,27 @@ before sending.)
 * **DualSense Edge.** Not tested. Should behave identically since it
   shares `dualsense_create()`, but worth a mention/testing call-out in
   the cover letter.
+* **`clamp_t()` on the value received in `brightness_set` looks
+  redundant but isn't -- keep it, and consider a one-line comment.**
+  Traced through `drivers/leds/led-core.c`: the LED core only clamps
+  the value to `max_brightness` (via `led_set_brightness_nosleep()`)
+  on the plain/no-blink sysfs write path. If a software blink trigger
+  is active, or a `LED_SET_BRIGHTNESS`/`LED_BLINK_DISABLE` work-flag
+  is already pending when `led_set_brightness()` runs, the *raw*
+  unclamped value is stashed in `delayed_set_value` and later handed
+  directly to the driver's `brightness_set` callback via
+  `set_brightness_delayed_set_brightness()` -> `__led_set_brightness()`,
+  bypassing the `min(value, max_brightness)` clamp entirely. So a
+  trigger (or even a plain `echo 255 > brightness` racing with one)
+  can hand this driver a brightness value above the classdev's
+  `max_brightness = 3`. The existing `clamp_t(..., 1,
+  DS_OUTPUT_PLAYER_LED_BRIGHTNESS_LOW + 1)` in
+  `dualsense_player_led_set_brightness()` is what keeps that from
+  producing an out-of-range firmware brightness byte -- it should
+  stay, and it's worth adding a short comment above it (or a line in
+  the commit message) explaining *why* it's needed despite
+  `max_brightness` existing, so reviewers don't mistake it for dead
+  defensive code and ask for it to be dropped.
 
 ## Manual test log
 
