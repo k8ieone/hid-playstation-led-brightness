@@ -33,38 +33,33 @@ patch to also pick up the generic HID list/maintainer and any relevant
 ```
 HID: playstation: Support DualSense player LED brightness control
 
-The DualSense's 5 player indicator LEDs are currently only exposed as
-plain on/off LED classdevs (max_brightness = 1). The controller
-firmware, however, also supports a global brightness level -- High,
-Medium, or Low -- for whichever player LEDs are currently lit, via a
-byte in the output report that the driver already defines
-(dualsense_output_report_common::led_brightness) but has never
-populated.
+The DualSense's 5 player indicator LEDs are currently only exposed as plain
+on/off LED classdevs (max_brightness = 1). The controller firmware also supports
+a global brightness level (high/medium/low) for whichever player LEDs are
+currently lit. The driver already defines the brightness byte but never uses it
+(dualsense_output_report_common::led_brightness).
 
-Wire this up by:
+This patch wires up the controls for the brightness byte, allowing the player
+indicator brightness to be adjusted.
 
- - Bumping max_brightness of each player LED classdev from 1 to 3.
- - Writing brightness 0 still turns that particular LED off, same as
-   before.
- - Writing brightness 1-3 turns that LED on and additionally sets the
-   shared brightness level for all currently lit player LEDs (1 =
-   dimmest / Low, 3 = brightest / High), converting from the LED
-   subsystem's "higher is brighter" convention to the firmware's
-   "lower is brighter" encoding.
- - Setting DS_OUTPUT_VALID_FLAG2_LED_BRIGHTNESS_CONTROL_ENABLE
-   whenever player LED state is sent, so the firmware applies the
-   brightness byte.
+Increase max_brightness of each player's LED classdev from 1 to 3.
 
-Note the hardware only supports a single shared brightness level for
-all lit player LEDs, not independent per-LED brightness. This patch
-therefore has each of the 5 LED classdevs share one underlying
-"brightness" value (ds->player_leds_brightness); whichever classdev
-was written to most recently sets it for all of them. This mirrors
-the existing on/off bitmask (player_leds_state) already being shared
-hardware state exposed through 5 separate classdevs.
+brightness = 0 still turns an LED off, writing brightness = 1..3 turns the LED on
+and applies the brightness to all lit player LEDs. This is a hardware limitation
+and the driver reflects that by keeping the sysfs brightness of player LEDs in sync.
+The last brightness write wins.
 
-Tested on a DualSense controller (product ID 0x0ce6); brightness
-levels are clearly visually distinguishable at all 3 steps.
+The firmware encoding is inverted (lower is brighter), so map LED core
+brightness values to the device-specific encoding before sending reports.
+
+Also set DS_OUTPUT_VALID_FLAG2_LED_BRIGHTNESS_CONTROL_ENABLE whenever player LED
+state is updated so firmware applies the brightness byte.
+
+Existing userspace that writes brightness=1 as a simple "on" value
+continues to work, but LEDs will now be lit at the lowest brightness instead of
+the highest brightness.
+
+Tested on a DualSense controller (product ID 0x0ce6) using Bluetooth and USB.
 
 Signed-off-by: <YOUR NAME> <YOUR EMAIL>
 ```
