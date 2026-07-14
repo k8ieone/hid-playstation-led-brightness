@@ -1232,10 +1232,9 @@ static int dualsense_lightbar_set_brightness(struct led_classdev *cdev,
 /*
  * The DualSense's player LEDs only support a single, shared brightness level
  * for all lit LEDs -- there is no per-LED brightness control. We still expose
- * per-LED on/off state plus 3 brightness levels (encoded in firmware as 0 =
- * brightest .. 2 = dimmest) through each LED classdev's max_brightness of 3;
- * the last value written by any player LED classdev sets the shared level
- * for all of them.
+ * per-LED on/off state plus 3 brightness levels through each LED classdev's
+ * max_brightness of 3; the last value written by any player LED classdev sets
+ * the shared level for all of them.
  */
 static enum led_brightness dualsense_player_led_get_brightness(struct led_classdev *led)
 {
