@@ -61,6 +61,7 @@ the highest brightness.
 
 Tested on a DualSense controller (product ID 0x0ce6) using Bluetooth and USB.
 
+Assisted-by: OpenCode:claude-5-sonnet
 Signed-off-by: <YOUR NAME> <YOUR EMAIL>
 ```
 
