@@ -1,0 +1,15 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.mod.o
+*.symvers
+*.order
+.tmp_versions/
+.module-common.o
+.*.cmd
+
+# makepkg artifacts
+pkg/
+src/
+*.pkg.tar.*
