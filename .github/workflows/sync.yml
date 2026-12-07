@@ -1,0 +1,190 @@
+name: Sync with torvalds/linux
+
+on:
+  schedule:
+    - cron: '41 3 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: https://github.com/torvalds/linux.git
+
+jobs:
+  rebase:
+    name: Update master and rebase custom
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.rebase.outputs.changed }}
+      old_custom: ${{ steps.rebase.outputs.old_custom }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+      - name: Download the latest release of the upstream files
+        id: upstream
+        run: |
+          tag=$(git ls-remote --tags --refs "$UPSTREAM" 'refs/tags/v[0-9]*' |
+            sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          sha=$(git ls-remote "$UPSTREAM" "refs/tags/$tag^{}" | cut -f1)
+          [ -n "$tag" ] && [ -n "$sha" ]
+          echo "Latest release: $tag ($sha)"
+          mkdir -p "$RUNNER_TEMP/upstream"
+          for f in hid-playstation.c hid-ids.h; do
+            curl -fsSL "https://raw.githubusercontent.com/torvalds/linux/$tag/drivers/hid/$f" \
+              -o "$RUNNER_TEMP/upstream/$f"
+          done
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Update master if the files changed
+        run: |
+          git checkout -B master origin/master
+          cp "$RUNNER_TEMP"/upstream/hid-playstation.c "$RUNNER_TEMP"/upstream/hid-ids.h .
+          if git diff --quiet -- hid-playstation.c hid-ids.h; then
+            echo "master already matches ${{ steps.upstream.outputs.tag }}"
+            exit 0
+          fi
+          git add hid-playstation.c hid-ids.h
+          git commit -q \
+            -m "Sync hid-playstation.c and hid-ids.h from Linux ${{ steps.upstream.outputs.tag }}" \
+            -m "Pristine copies of drivers/hid/hid-playstation.c and drivers/hid/hid-ids.h from torvalds/linux at ${{ steps.upstream.outputs.tag }} (${{ steps.upstream.outputs.sha }})."
+          git push origin master
+
+      - name: Rebase custom onto master
+        id: rebase
+        run: |
+          old=$(git rev-parse origin/custom)
+          echo "old_custom=$old" >> "$GITHUB_OUTPUT"
+          git checkout -B custom-next origin/custom
+          if git merge-base --is-ancestor master custom-next; then
+            echo "custom is already based on master"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git rebase master
+          git push --force origin custom-next
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build on ${{ matrix.kernel }}
+    needs: rebase
+    if: needs.rebase.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: [linux, linux-lts]
+    steps:
+      - name: Install toolchain and kernel headers
+        run: pacman -Syu --noconfirm --needed base-devel git ${{ matrix.kernel }}-headers
+
+      - uses: actions/checkout@v4
+        with:
+          ref: custom-next
+
+      - name: Build the module
+        run: |
+          for dir in /usr/lib/modules/*/build; do
+            echo "::group::$dir"
+            make -C "$dir" M="$PWD" modules
+            test -f hid-playstation.ko
+            make -C "$dir" M="$PWD" clean
+            echo "::endgroup::"
+          done
+
+  promote:
+    name: Publish the rebased custom branch
+    needs: [rebase, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Move custom to custom-next
+        run: |
+          git push origin \
+            "refs/remotes/origin/custom-next:refs/heads/custom" \
+            "--force-with-lease=custom:${{ needs.rebase.outputs.old_custom }}"
+          git push origin --delete custom-next
+
+  report:
+    name: Open an issue about the failure
+    needs: [rebase, build, promote]
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: Upstream sync failed
+    steps:
+      - name: Open an issue unless one is already open
+        run: |
+          existing=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq "[.[] | select(.title == \"$TITLE\")][0].number // empty")
+          if [ -n "$existing" ]; then
+            echo "Issue #$existing is already open"
+            exit 0
+          fi
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          cat > body.md <<BODY
+          The scheduled sync with torvalds/linux failed, so \`custom\` was not updated.
+
+          | Stage | Result |
+          | --- | --- |
+          | Update master / rebase custom | ${{ needs.rebase.result }} |
+          | Build | ${{ needs.build.result }} |
+          | Publish custom | ${{ needs.promote.result }} |
+
+          Run: $run_url
+
+          If the rebase failed, resolve it locally:
+
+          \`\`\`
+          git fetch origin
+          git checkout custom
+          git rebase origin/master
+          # fix conflicts, then: git rebase --continue
+          git push --force-with-lease origin custom
+          \`\`\`
+
+          This issue is closed automatically by the next successful sync.
+          BODY
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body-file body.md
+
+  resolve:
+    name: Close the issue once the sync works again
+    needs: [rebase, build, promote]
+    if: ${{ !failure() && !cancelled() }}
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TITLE: Upstream sync failed
+    steps:
+      - name: Close any open sync issue
+        run: |
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search "\"$TITLE\" in:title" --json number,title \
+            --jq ".[] | select(.title == \"$TITLE\") | .number" |
+          while read -r number; do
+            gh issue close "$number" --repo "$GITHUB_REPOSITORY" \
+              --comment "Sync succeeded again: $run_url"
+          done
